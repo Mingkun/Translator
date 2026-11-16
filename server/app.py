@@ -903,7 +903,7 @@ def api_lrc_lookup():
                 _prompt += f"，演唱：{clean_artist}"
             _prompt += "。只输出歌词文本，不要任何解释或标记。"
             _body = _json.dumps({
-                "model": "deepseek-chat",
+                "model": "deepseek-flash",
                 "messages": [{"role": "user", "content": _prompt}],
                 "max_tokens": 2000,
                 "temperature": 0.3

@@ -347,7 +347,7 @@ def dict_fast(q: str) -> dict:
 
 
 def smart_translate(q: str, sl: str = "auto", tl: str = "") -> dict:
-    """引擎链（慢通道，词典全量）：glm-5.3 → glm-5.1 → google → 报错；DeepSeek 已欠费（402）摘除。"""
+    """引擎链（慢通道，词典全量）：deepseek-flash → glm-5.3 → glm-5.1 → google → 报错。"""
     cache_key = f"smart5:{sl}:{tl}:{q.strip().lower()}"
     cached = _cache_get(cache_key)
     if cached:
@@ -363,12 +363,18 @@ def smart_translate(q: str, sl: str = "auto", tl: str = "") -> dict:
             return None
 
     result = None
-    # 1) GLM-5.3
-    result = _try_glm("glm-5.3")
-    # 2) GLM-5.1
+    # 1) DeepSeek flash（主）
+    try:
+        result = deepseek_full(q)
+    except Exception:
+        result = None
+    # 2) GLM-5.3
+    if result is None:
+        result = _try_glm("glm-5.3")
+    # 3) GLM-5.1
     if result is None:
         result = _try_glm("glm-5.1")
-    # 3) Google 兜底
+    # 4) Google 兜底
     if result is None:
         global _GOOGLE_RATE_LIMITED_UNTIL
         if time.time() > _GOOGLE_RATE_LIMITED_UNTIL:
@@ -799,8 +805,43 @@ def youdao_dict(q: str) -> dict | None:
         return None
 
 
+def deepseek_fast(q: str) -> dict | None:
+    """快速通道主引擎：DeepSeek flash，只出译文+语言检测（与 glm_fast 同口径）。"""
+    key = _deepseek_key()
+    if not key:
+        return None
+    payload = json.dumps(
+        {
+            "model": "deepseek-flash",
+            "messages": [
+                {"role": "system", "content": _FAST_SYSTEM_PROMPT},
+                {"role": "user", "content": q},
+            ],
+            "response_format": {"type": "json_object"},
+            "temperature": 0.2,
+            "max_tokens": 800,
+        }
+    ).encode()
+    req = urllib.request.Request(
+        "https://api.deepseek.com/chat/completions",
+        data=payload,
+        method="POST",
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}", "User-Agent": UA},
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    content = str((data.get("choices") or [{}])[0].get("message", {}).get("content") or "")
+    parsed = _extract_json_object(content)
+    if parsed is None:
+        raise RuntimeError("deepseek_fast json parse failed")
+    translation = str(parsed.get("translation") or "").strip()
+    if not translation:
+        return None
+    return {"translation": translation, "detected": str(parsed.get("detected") or "").strip() or "en"}
+
+
 def smart_translate_fast(q: str, sl: str = "auto", tl: str = "") -> dict:
-    """快速通道：引擎级全量缓存命中→直接用；否则 GLM 快速译文 + 有道词典（单词）。
+    """快速通道：引擎级全量缓存命中→直接用；否则 DeepSeek flash 快速译文（GLM 备用）+ 有道词典（单词）。
     detail_pending=True 表示例句/影视台词需调 /api/translate-detail 异步补齐。"""
     base: dict = {
         "translation": "",
@@ -816,9 +857,14 @@ def smart_translate_fast(q: str, sl: str = "auto", tl: str = "") -> dict:
         return {**base, **full_cached, "detail_pending": False}
     fast = None
     try:
-        fast = glm_fast(q)
+        fast = deepseek_fast(q)
     except Exception:
         fast = None
+    if fast is None:
+        try:
+            fast = glm_fast(q)
+        except Exception:
+            fast = None
     if fast is None:
         # 快速通道失败：退回完整链（慢但可靠）
         try:

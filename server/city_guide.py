@@ -399,7 +399,7 @@ LLM_SYSTEM = (
 
 
 def _llm_json(system: str, user: str, max_tokens: int = 8192):
-    """调大模型并返回解析后的 JSON。zai GLM-5.3 主（DeepSeek 已欠费 402 摘除，2026-11-11）。失败返回 None。
+    """调大模型并返回解析后的 JSON。DeepSeek flash 主（GLM-5.3 备用）。失败返回 None。
 
     总预算 36 秒（gunicorn 工作进程 60 秒超时，App 取数也有限时）。
     """
@@ -418,6 +418,12 @@ def _llm_json(system: str, user: str, max_tokens: int = 8192):
         "thinking": {"type": "disabled"},
     }
     attempts = []
+    try:
+        dk = engine._deepseek_key()
+        if dk:
+            attempts.append(("https://api.deepseek.com/chat/completions", "deepseek-flash", dk))
+    except Exception:
+        pass
     try:
         zk = engine._zai_key()
         if zk:
