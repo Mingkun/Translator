@@ -107,7 +107,7 @@ def gen_extract(html):
         if len(t) < 60 or re.search(r'©|all rights reserved|subscribe|sign in|cookie|privacy|advertisement|follow us|terms of', t, re.I):
             continue
         out.append(t)
-    return ' '.join(out)[:9000]
+    return ' '.join(out)[:30000]
 
 
 BROWSER_HEADERS = {
