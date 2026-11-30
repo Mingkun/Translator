@@ -3055,6 +3055,12 @@ function fmtDur(sec) {
   var m = Math.floor((sec % 3600) / 60);
   return (h > 0 ? h + '小时' : '') + m + '分钟';
 }
+function fmtDay(ts) {
+  if (!ts) return '—';
+  var d = new Date(ts * 1000);
+  function p(n) { return (n < 10 ? '0' : '') + n; }
+  return (d.getMonth() + 1) + '-' + p(d.getDate());
+}
 function updateMgrUI() {
   var g = document.getElementById('mgrGroup');
   if (g) g.style.display = trIsManager ? 'block' : 'none';
@@ -3082,9 +3088,13 @@ function loadUserStats() {
     if (!d || !d.ok) { box.innerHTML = '<div style="font-size:12px;color:#b02a37">加载失败' + ((d && d.error) ? '：' + esc(String(d.error)) : '') + '</div>'; return; }
     var html = '';
     (d.users || []).forEach(function (u) {
+      var used = (u.login_count > 0) || (u.usage_seconds > 0);
+      var stat = used
+        ? '登录 ' + u.login_count + ' 次 · ' + fmtDur(u.usage_seconds) + ' · 最近 ' + fmtDay(u.last_seen)
+        : '注册 ' + fmtDay(u.created_at) + ' · <span style="color:#b02a37">从未使用</span>';
       html += '<div style="display:flex;justify-content:space-between;font-size:12px;color:#1f2630;padding:5px 0;border-bottom:1px dashed #e3e8ef">' +
         '<span>' + esc(u.username) + (u.is_manager ? ' 👑' : '') + '</span>' +
-        '<span style="color:#5a6472">登录 ' + u.login_count + ' 次 · ' + fmtDur(u.usage_seconds) + '</span></div>';
+        '<span style="color:#5a6472">' + stat + '</span></div>';
     });
     box.innerHTML = html || '<div style="font-size:12px;color:#5a6472">暂无用户</div>';
   }).catch(function () { if (box) box.innerHTML = '<div style="font-size:12px;color:#b02a37">网络错误</div>'; });

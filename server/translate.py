@@ -555,9 +555,13 @@ def user_register(username: str, password: str):
         if exists:
             return None, "用户名已存在"
         token = _secrets.token_hex(32)
+        now = time.time()
+        # 注册即首次登录：注册接口直接下发 token，客户端不会再走密码登录，
+        # 所以这里记 1 次，避免「注册了但显示登录 0 次」被误当成异常账号。
         conn.execute(
-            "INSERT INTO users (username, pass_hash, token, is_manager, created_at) VALUES (?,?,?,?,?)",
-            (username, bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode(), token, 0, time.time()),
+            "INSERT INTO users (username, pass_hash, token, is_manager, created_at, login_count, last_seen) "
+            "VALUES (?,?,?,?,?,1,?)",
+            (username, bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode(), token, 0, now, now),
         )
     return {"username": username, "token": token, "is_manager": False}, None
 
