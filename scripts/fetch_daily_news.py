@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Daily CNN news fetcher: multiple articles/day across categories, TTS audio + word timings."""
 import asyncio, hashlib, json, re, sqlite3, time, urllib.request
-from datetime import datetime
+from datetime import datetime, date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,6 +50,70 @@ def strip_tags(s):
     s = re.sub(r'<[^>]+>', ' ', s)
     s = s.replace('&nbsp;', ' ').replace('&amp;', '&').replace('&#39;', "'").replace('&quot;', '"').replace('&lt;', '<').replace('&gt;', '>')
     return re.sub(r'\s+', ' ', s).strip()
+
+
+MAX_AGE_DAYS = 2          # 正文新闻最多允许旧 2 天（跨时区留余量）
+MAX_POD_AGE_DAYS = 14     # 播客只补最近两周，避免回填老档案
+
+
+def norm_date(s):
+    """从任意字符串里抠出 20xx-mm-dd，校验月份/日范围。"""
+    m = re.search(r'(20\d\d)[-/.](\d{1,2})[-/.](\d{1,2})', s or '')
+    if m:
+        y, mo, d = (int(x) for x in m.groups())
+        if 1 <= mo <= 12 and 1 <= d <= 31:
+            return '%04d-%02d-%02d' % (y, mo, d)
+    return ''
+
+
+def cnn_url_date(u):
+    """CNN 文章 URL 自带发布日期 /YYYY/MM/DD/。"""
+    return norm_date(u or '')
+
+
+def rss_date(pub):
+    """RSS pubDate(RFC2822) → 本地日期。"""
+    import email.utils
+    try:
+        return email.utils.parsedate_to_datetime((pub or '').strip()).astimezone().strftime('%Y-%m-%d')
+    except Exception:
+        return norm_date(pub)
+
+
+def iso_ts(d):
+    try:
+        return datetime.strptime(d, '%Y-%m-%d').timestamp()
+    except Exception:
+        return 0.0
+
+
+def page_date(html):
+    """从页面 meta/JSON-LD/<time> 抓真实发布日期。"""
+    head = (html or '')[:400000]
+    pats = (
+        r'property=["\']article:published_time["\'][^>]*content=["\']([^"\']+)',
+        r'content=["\']([^"\']+)["\'][^>]*property=["\']article:published_time["\']',
+        r'itemprop=["\']datePublished["\'][^>]*content=["\']([^"\']+)',
+        r'"datePublished"\s*:\s*"([^"]+)"',
+        r'name=["\'](?:pubdate|publish-date|publish_date|DC\.date\.issued)["\'][^>]*content=["\']([^"\']+)',
+        r'<time[^>]+datetime=["\']([^"\']+)',
+    )
+    for p in pats:
+        m = re.search(p, head, re.I)
+        if m:
+            d = norm_date(m.group(1))
+            if d:
+                return d
+    return ''
+
+
+def too_old(d, max_days=MAX_AGE_DAYS):
+    if not d:
+        return False
+    try:
+        return (date.today() - datetime.strptime(d, '%Y-%m-%d').date()).days > max_days
+    except Exception:
+        return False
 
 
 def homepage_candidates():
@@ -139,6 +203,9 @@ def fetch_huawei_articles(have, max_items=5):
             title, link, pub = H.unescape(t), H.unescape(l), d
             if 'huawei' not in title.lower() or _ar(title) <= 0.8:
                 continue
+            pd = rss_date(pub)
+            if too_old(pd):
+                continue
             key = re.sub(r'[^a-z0-9 ]', '', title.lower())[:60]
             if key in seen_title:
                 continue
@@ -147,10 +214,10 @@ def fetch_huawei_articles(have, max_items=5):
             score = 0
             score += 3 * len(re.findall(LEGAL, tl))
             score += 2 * len(re.findall(US, title))
-            cands.append((score, pub, title, link))
+            cands.append((score, iso_ts(pd), pd, title, link))
     cands.sort(key=lambda x: (x[0], x[1]), reverse=True)
     out, seen_url = [], set()
-    for _sc, _p, title, link in cands[:20]:
+    for _sc, _ts, _pd, title, link in cands[:20]:
         if len(out) >= max_items:
             break
         try:
@@ -162,8 +229,11 @@ def fetch_huawei_articles(have, max_items=5):
             text = gen_extract(html)
             if len(text) < 300:
                 continue
+            pd = page_date(html) or _pd
+            if too_old(pd):
+                continue
             seen_url.add(final)
-            out.append((final, title, text))
+            out.append((final, title, text, pd))
             tag = '官司/美国' if _sc > 0 else '一般'
             print('HUAWEI 候选[%s score=%d] %s' % (tag, _sc, title[:52]))
         except Exception:
@@ -247,6 +317,8 @@ def fetch_podcasts(conn):
                         date = email.utils.parsedate_to_datetime(pub.group(1).strip()).strftime('%Y-%m-%d')
                     except Exception:
                         pass
+                if too_old(date, MAX_POD_AGE_DAYS):
+                    continue
                 body = strip_tags(desc.group(1)) if desc else ''
                 text = (title + '. ' + body)[:900]
                 cur = conn.execute('INSERT OR IGNORE INTO news_items (date,title,category,url,text,created_at,audio_url) VALUES (?,?,?,?,?,?,?)',
@@ -305,6 +377,8 @@ def main():
     fetch_podcasts(conn)
     have = set(r[0] for r in conn.execute('SELECT url FROM news_items'))
     cands = [u for u in homepage_candidates() if u not in have]
+    cands = [u for u in cands if not too_old(cnn_url_date(u))]
+    cands.sort(key=cnn_url_date, reverse=True)
     # 华为定向：lite.cnn.com 搜索页 + 首页标题含 huawei 的文章，归入华为类
     by_cat = {}
     for u in cands:
@@ -327,7 +401,7 @@ def main():
     today = datetime.now().strftime('%Y-%m-%d')
     ok = 0
     # 华为专题：每天一篇（Bing 美区 RSS → 跳转解析 → 通用正文抽取）
-    for hu, htitle, htext in fetch_huawei_articles(have):
+    for hu, htitle, htext, hdate in fetch_huawei_articles(have):
         try:
             h = urlhash(hu)
             ap, jp = NEWS / (h + '.mp3'), NEWS / (h + '.json')
@@ -336,7 +410,7 @@ def main():
             if not (ap.is_file() and ap.stat().st_size > 1000):
                 continue
             conn.execute('INSERT OR IGNORE INTO news_items (date,title,category,url,text,created_at) VALUES (?,?,?,?,?,?)',
-                         (today, htitle, HUAWEI_CAT, hu, htext, time.time()))
+                         (hdate or today, htitle, HUAWEI_CAT, hu, htext, time.time()))
             conn.commit()
             ok += 1
             print('HUAWEI OK', htitle[:50])
@@ -356,7 +430,7 @@ def main():
                 print('SKIP tts', u[:60])
                 continue
             conn.execute('INSERT OR IGNORE INTO news_items (date,title,category,url,text,created_at) VALUES (?,?,?,?,?,?)',
-                         (today, title, cat_of(u), u, text, time.time()))
+                         (cnn_url_date(u) or today, title, cat_of(u), u, text, time.time()))
             conn.commit()
             ok += 1
             print('ADDED [%s] %s' % (cat_of(u), title[:60]))
