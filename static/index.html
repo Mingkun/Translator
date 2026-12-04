@@ -308,6 +308,11 @@ button, button *, .btn, .btn *, .tab, .tab * { -webkit-user-select:none; user-se
       <div id="newsListBody" style="overflow:auto;flex:1"></div>
     </div>
     <div id="newsDetailView" style="display:none;flex-direction:column;flex:1;overflow:hidden">
+      <div id="newsResumeBar" style="display:none;align-items:center;gap:8px;background:#fff7e8;border:1px solid #f0d9b0;border-radius:8px;padding:7px 10px;margin:0 0 8px;font-size:12px;color:#7a5b25;flex-shrink:0;flex-wrap:wrap">
+        <span>上次播放到 <b id="newsResumePos">--:--</b></span>
+        <button type="button" id="newsResumeYes" style="border:none;background:#e8590c;color:#fff;border-radius:6px;padding:4px 10px;font-size:12px;cursor:pointer;margin-left:auto">继续播放</button>
+        <button type="button" id="newsResumeNo" style="border:1px solid #d8c9a8;background:#fff;color:#7a5b25;border-radius:6px;padding:4px 10px;font-size:12px;cursor:pointer">从头播放</button>
+      </div>
       <div id="newsDetailBody" style="overflow:auto;flex:1"></div>
       <div id="newsWordCard" style="display:none;margin-top:8px;background:#f6f8fb;border:1px solid #e3e8ef;border-radius:10px;padding:10px 12px;position:relative"></div>
       <div style="display:flex;gap:8px;margin-top:10px">
@@ -693,6 +698,31 @@ var newsWords = [];
 var newsPageStart = [];
 var newsWT = [];
 var newsCurIdx = -1;
+var newsCurId = 0, newsResumePos = 0, newsLastSavePos = -1;
+function newsFmtTime(sec) {
+  sec = Math.max(0, Math.floor(sec || 0));
+  var m = Math.floor(sec / 60), s = sec % 60;
+  return (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;
+}
+function newsResumeHide() {
+  var bar = document.getElementById('newsResumeBar');
+  if (bar) bar.style.display = 'none';
+}
+function newsSaveProgress(force) {
+  if (!newsCurId || !newsAudio) return;
+  var pos = 0, dur = 0;
+  try { pos = newsAudio.currentTime || 0; dur = newsAudio.duration || 0; } catch (e) {}
+  if (dur && pos > dur - 3) pos = 0;   // 快播完视为听完，下次从头
+  if (!force && Math.abs(pos - newsLastSavePos) < 5) return;
+  newsLastSavePos = pos;
+  try {
+    fetch(newsApi('api/news/progress'), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ut: trUserToken || '', id: newsCurId, pos: pos }),
+      keepalive: true
+    }).catch(function () {});
+  } catch (e) {}
+}
 function newsClearHi() {
   for (var i = 0; i < newsWords.length; i++) newsWords[i].style.background = '';
   newsCurIdx = -1;
@@ -894,6 +924,7 @@ function newsAlign(words, marks) {
   return out;
 }
 function newsStopPlay() {
+  newsSaveProgress();
   newsPlaying = false; newsPaused = false;
   newsWordWasPlaying = false;
   var wc = document.getElementById('newsWordCard');
@@ -972,6 +1003,8 @@ newsListBody.addEventListener('click', function (e) {
 });
 function newsLoadDetail(id) {
   newsStopPlay();
+  newsCurId = id;
+  newsResumeHide();
   newsShowDetail();
   newsHash = '';
   newsDetailBody.innerHTML = '<div style="color:#5a6472;font-size:13px;text-align:center;padding:16px">加载中…</div>';
@@ -1004,7 +1037,22 @@ function newsLoadDetail(id) {
         newsPageStart.push(fi0 >= 0 ? newsWT[fi0] : null);
       }
       newsClearHi();
-      if (newsAutoRead) newsStartAudio();   // 默认不自动朗读；设置→播放设置→打开新闻自动朗读 可开启
+      // 朗读进度：有音频的文章先查后台进度，>10 秒则先提示「继续/从头」；无进度按自动朗读设置
+      var thisId = id;
+      if (newsHash) {
+        fetch(newsApi('api/news/progress?id=' + id)).then(function (r) { return r.json(); }).then(function (p) {
+          if (thisId !== newsCurId) return;
+          if (p && p.ok && typeof p.pos === 'number' && p.pos > 10) {
+            newsResumePos = p.pos;
+            document.getElementById('newsResumePos').textContent = newsFmtTime(p.pos);
+            document.getElementById('newsResumeBar').style.display = 'flex';
+          } else if (newsAutoRead) {
+            newsStartAudio();
+          }
+        }).catch(function () { if (thisId === newsCurId && newsAutoRead) newsStartAudio(); });
+      } else if (newsAutoRead) {
+        newsStartAudio();   // 默认不自动朗读；设置→播放设置→打开新闻自动朗读 可开启
+      }
     })
     .catch(function () { newsDetailBody.innerHTML = '<div style="color:#b02a37;font-size:13px;text-align:center;padding:16px">加载失败</div>'; });
 }
@@ -1519,6 +1567,7 @@ document.getElementById('newsSearch').addEventListener('input', function () {
 function newsStartAudio() {
   if (!newsHash) return;
   newsPlaying = true; newsPaused = false;
+  newsLastSavePos = -1;
   document.getElementById('newsPlay').textContent = '⏸ 暂停';
   document.getElementById('newsStop').style.display = '';
   newsAudio = new Audio(newsAudioSrc || newsApi('api/news/audio?h=' + encodeURIComponent(newsHash)));
@@ -1543,15 +1592,31 @@ function newsStartAudio() {
       }
     }
     newsHi(k);
+    if (Math.abs(newsAudio.currentTime - newsLastSavePos) >= 5) newsSaveProgress();
   });
   newsAudio.play().catch(function () { newsStopPlay(); });
 }
 document.getElementById('newsPlay').addEventListener('click', function () {
-  if (newsPlaying && !newsPaused) { newsPaused = true; if (newsAudio) { try { newsAudio.pause(); } catch (e) {} } this.textContent = '▶ 继续'; return; }
+  if (newsPlaying && !newsPaused) { newsPaused = true; if (newsAudio) { try { newsAudio.pause(); } catch (e) {} } this.textContent = '▶ 继续'; newsSaveProgress(); return; }
   if (newsPlaying && newsPaused) { newsPaused = false; this.textContent = '⏸ 暂停'; if (newsAudio) { newsAudio.play().catch(function () {}); } return; }
   newsStartAudio();
 });
+document.getElementById('newsResumeYes').addEventListener('click', function () {
+  var pos = newsResumePos;
+  document.getElementById('newsResumeBar').style.display = 'none';
+  newsStartAudio();
+  if (newsAudio) {
+    var applyT = function () { try { newsAudio.currentTime = Math.max(0, Math.min(pos, (newsAudio.duration || pos))); } catch (e) {} };
+    if (newsAudio.readyState >= 1) applyT(); else newsAudio.addEventListener('loadedmetadata', applyT, { once: true });
+  }
+});
+document.getElementById('newsResumeNo').addEventListener('click', function () {
+  document.getElementById('newsResumeBar').style.display = 'none';
+  newsStartAudio();
+});
 document.getElementById('newsStop').addEventListener('click', newsStopPlay);
+window.addEventListener('pagehide', function () { newsSaveProgress(true); });
+document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') newsSaveProgress(true); });
 var lastAutoPlayUrl = null;
 var sysOverlay = document.getElementById('sysOverlay');
 var TTS_RATE = parseInt(localStorage.getItem('ttsRate') || '100', 10) || 100;

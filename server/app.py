@@ -459,6 +459,37 @@ def api_user_settings():
     return jsonify(ok=True, settings=engine.user_settings_get(u["id"]))
 
 
+@app.route("/api/news/progress", methods=["GET", "OPTIONS", "POST"])
+def api_news_progress():
+    """每日新闻朗读进度按客户持久化：GET ?id= 读取，POST {ut,id,pos} 写入。"""
+    if not _authorized():
+        return jsonify(ok=False, error="unauthorized"), 401
+    if request.method == "POST":
+        payload = request.get_json(silent=True) or {}
+        u = engine.user_by_token(str(payload.get("ut") or ""))
+        if not u:
+            return jsonify(ok=False, error="未登录"), 401
+        try:
+            nid = int(payload.get("id") or 0)
+            pos = float(payload.get("pos") or 0)
+        except (TypeError, ValueError):
+            return jsonify(ok=False, error="参数错误"), 400
+        if not nid:
+            return jsonify(ok=False, error="参数错误"), 400
+        engine.news_progress_set(u["id"], nid, pos)
+        return jsonify(ok=True)
+    u = engine.user_by_token(request.args.get("ut") or "")
+    if not u:
+        return jsonify(ok=False, error="未登录"), 401
+    try:
+        nid = int(request.args.get("id") or 0)
+    except (TypeError, ValueError):
+        nid = 0
+    if not nid:
+        return jsonify(ok=False, error="参数错误"), 400
+    return jsonify(ok=True, pos=engine.news_progress_get(u["id"], nid))
+
+
 @app.get("/api/history")
 def api_history():
     if not _authorized():

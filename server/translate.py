@@ -611,6 +611,42 @@ def user_settings_set(user_id: int, key: str, value: str) -> bool:
     return True
 
 
+_NEWS_PROGRESS_TABLE = (
+    "CREATE TABLE IF NOT EXISTS news_progress ("
+    "user_id INTEGER NOT NULL, news_id INTEGER NOT NULL, pos REAL NOT NULL DEFAULT 0, "
+    "updated_at REAL, PRIMARY KEY (user_id, news_id))"
+)
+
+
+def news_progress_get(user_id: int, news_id: int) -> float:
+    """按客户读取某篇每日新闻的朗读进度（秒）。"""
+    with _users_db() as conn:
+        conn.execute(_NEWS_PROGRESS_TABLE)
+        row = conn.execute(
+            "SELECT pos FROM news_progress WHERE user_id = ? AND news_id = ?",
+            (int(user_id), int(news_id)),
+        ).fetchone()
+    return float(row[0]) if row else 0.0
+
+
+def news_progress_set(user_id: int, news_id: int, pos: float) -> bool:
+    """按客户写入每日新闻朗读进度（同篇覆盖）。非数值或超界拒绝。"""
+    try:
+        p = float(pos)
+    except (TypeError, ValueError):
+        return False
+    if p < 0 or p > 86400:
+        return False
+    with _users_db() as conn:
+        conn.execute(_NEWS_PROGRESS_TABLE)
+        conn.execute(
+            "INSERT INTO news_progress (user_id, news_id, pos, updated_at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(user_id, news_id) DO UPDATE SET pos = excluded.pos, updated_at = excluded.updated_at",
+            (int(user_id), int(news_id), p, time.time()),
+        )
+    return True
+
+
 def _history_db() -> sqlite3.Connection:
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB_PATH, timeout=15)
