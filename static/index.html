@@ -299,6 +299,7 @@ button, button *, .btn, .btn *, .tab, .tab * { -webkit-user-select:none; user-se
   <div id="newsCard" style="width:min(380px,calc(100vw - 32px));background:#fff;border-radius:12px;padding:14px;max-height:calc(70vh + 80px);display:flex;flex-direction:column;">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
       <strong style="font-size:15px">📰 每日新闻</strong>
+      <span id="newsPageTag" style="display:none;font-size:12px;color:#5a6472;margin-left:auto;margin-right:8px;white-space:nowrap"></span>
       <button type="button" id="newsClose" style="border:none;background:#f0f4fa;color:#5a6472;border-radius:8px;padding:6px 12px;font-size:13px;cursor:pointer;font-family:inherit;line-height:1">✕</button>
     </div>
     <div id="newsListView" style="display:flex;flex-direction:column;flex:1;overflow:hidden">
@@ -732,11 +733,22 @@ function newsTurn(dir) {
   newsFlipTo(target, null);
   return true;
 }
+function newsPageTagUpdate() {
+  var tag = document.getElementById('newsPageTag');
+  if (!tag) return;
+  var dv = document.getElementById('newsDetailView');
+  var body = document.getElementById('newsDetailBody');
+  var pages = body ? body.querySelectorAll('.npage') : [];
+  if (!dv || dv.style.display === 'none' || !pages.length) { tag.style.display = 'none'; return; }
+  tag.textContent = (newsPageCur + 1) + '/' + pages.length;
+  tag.style.display = 'inline';
+}
 function newsHardSwitch(pg) {
   var body = document.getElementById('newsDetailBody');
   var pages = body ? body.querySelectorAll('.npage') : [];
   for (var i = 0; i < pages.length; i++) pages[i].style.display = (i === pg) ? 'block' : 'none';
   newsPageCur = pg;
+  newsPageTagUpdate();
 }
 function newsShatter(pgEl, done) {
   var rect = pgEl.getBoundingClientRect();
@@ -790,6 +802,7 @@ function newsFlipTo(pg, seekTime, holdAudio) {
   newsShatter(from, function () {
     to.classList.remove('npage-in');
     newsPageCur = pg;
+    newsPageTagUpdate();
     newsFlipping = false;
     if (newsAudio && typeof seekTime === 'number') {
       try { newsAudio.currentTime = Math.max(0, seekTime); } catch (e) {}
@@ -839,6 +852,7 @@ function newsPaginate() {
   wrap.innerHTML = html;
   while (body.firstElementChild && body.firstElementChild !== textEl) body.removeChild(body.firstElementChild);
   body.replaceChild(wrap, textEl);
+  newsPageTagUpdate();
 }
 function newsNormW(s) {
   return (s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -893,10 +907,12 @@ function newsShowList() {
   newsStopPlay();
   newsDetailView.style.display = 'none';
   newsListView.style.display = 'flex';
+  newsPageTagUpdate();
 }
 function newsShowDetail() {
   newsListView.style.display = 'none';
   newsDetailView.style.display = 'flex';
+  newsPageTagUpdate();
 }
 function newsApi(path) {
   return path + (path.indexOf('?') >= 0 ? '&' : '?') + 'token=' + encodeURIComponent(window.API_TOKEN || '') + userAuth();
