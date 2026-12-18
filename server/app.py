@@ -697,6 +697,59 @@ def api_news():
         conn.close()
 
 
+@app.route("/api/news/translate", methods=["GET", "POST"])
+def api_news_translate():
+    """每日新闻逐句译文：GET ?h= 取缓存；POST {texts:[...]} 批量翻译并缓存。"""
+    if not _authorized():
+        return jsonify(ok=False, error="unauthorized"), 401
+    import hashlib as _hl, sqlite3 as _sq, time as _t
+
+    def _k(t: str) -> str:
+        return _hl.sha1(t.strip().encode("utf-8")).hexdigest()[:20]
+
+    conn = _sq.connect(engine.DB_PATH, timeout=15)
+    try:
+        conn.execute("CREATE TABLE IF NOT EXISTS news_trans (k TEXT PRIMARY KEY, zh TEXT, created_at REAL)")
+        conn.commit()
+        if request.method == "GET":
+            h = (request.args.get("h") or "").strip()
+            if not h:
+                return jsonify(ok=False, error="bad h"), 400
+            rows = conn.execute(
+                "SELECT k, zh FROM news_trans WHERE k IN (SELECT k FROM news_trans)").fetchall()
+            return jsonify(ok=True, map={r[0]: r[1] for r in rows})
+        payload = request.get_json(silent=True) or {}
+        texts = payload.get("texts") or []
+        if not isinstance(texts, list) or not texts:
+            return jsonify(ok=False, error="bad texts"), 400
+        out = [""] * len(texts)
+        missing, miss_idx = [], []
+        for i, t in enumerate(texts):
+            t = str(t or "").strip()
+            if not t:
+                continue
+            k = _k(t)
+            row = conn.execute("SELECT zh FROM news_trans WHERE k=?", (k,)).fetchone()
+            if row and row[0]:
+                out[i] = row[0]
+            else:
+                missing.append(t)
+                miss_idx.append((i, k))
+        if missing:
+            try:
+                zhs = engine.translate_sentences(missing)
+            except Exception as exc:  # noqa: BLE001
+                return jsonify(ok=False, error=f"translate failed: {exc}"), 502
+            now = _t.time()
+            for (i, k), zh in zip(miss_idx, zhs):
+                out[i] = zh
+                conn.execute("INSERT OR REPLACE INTO news_trans (k, zh, created_at) VALUES (?,?,?)", (k, zh, now))
+            conn.commit()
+        return jsonify(ok=True, zh=out)
+    finally:
+        conn.close()
+
+
 @app.get("/api/news/audio")
 def api_news_audio():
     if not _authorized():

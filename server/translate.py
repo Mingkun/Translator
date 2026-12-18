@@ -974,6 +974,48 @@ def deepseek_fast(q: str) -> dict | None:
     return {"translation": translation, "detected": str(parsed.get("detected") or "").strip() or "en"}
 
 
+def translate_sentences(sentences: list, tl: str = "zh") -> list:
+    """批量英译中：逐句翻译，返回与输入等长的中文列表。网络/解析失败时抛出异常。"""
+    key = _deepseek_key()
+    if not key:
+        raise RuntimeError("no deepseek key")
+    system = (
+        "你是专业英译中翻译。用户给出一段文本（按行分隔的英文句子/片段），"
+        "请把它们逐句翻译成自然流畅的简体中文，保持原有顺序与一一对应，不要合并或拆分。"
+        '只输出 JSON：{"translations":["译文1","译文2",...]}，数组长度必须与输入行数一致。'
+    )
+    user = "\n".join(str(x).strip() for x in sentences)
+    payload = json.dumps(
+        {
+            "model": "deepseek-flash",
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            "response_format": {"type": "json_object"},
+            "temperature": 0.2,
+            "max_tokens": 4000,
+        }
+    ).encode()
+    req = urllib.request.Request(
+        "https://api.deepseek.com/chat/completions",
+        data=payload,
+        method="POST",
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}", "User-Agent": UA},
+    )
+    with urllib.request.urlopen(req, timeout=75) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    content = str((data.get("choices") or [{}])[0].get("message", {}).get("content") or "")
+    parsed = _extract_json_object(content)
+    items = (parsed or {}).get("translations")
+    if not isinstance(items, list) or len(items) != len(sentences):
+        if len(sentences) > 1:
+            mid = len(sentences) // 2
+            return translate_sentences(sentences[:mid], tl) + translate_sentences(sentences[mid:], tl)
+        raise RuntimeError("translate_sentences bad response")
+    return [str(x or "").strip() for x in items]
+
+
 def smart_translate_fast(q: str, sl: str = "auto", tl: str = "") -> dict:
     """快速通道：引擎级全量缓存命中→直接用；否则 DeepSeek flash 快速译文（GLM 备用）+ 有道词典（单词）。
     detail_pending=True 表示例句/影视台词需调 /api/translate-detail 异步补齐。"""

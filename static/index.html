@@ -317,6 +317,7 @@ button, button *, .btn, .btn *, .tab, .tab * { -webkit-user-select:none; user-se
       <div id="newsWordCard" style="display:none;margin-top:8px;background:#f6f8fb;border:1px solid #e3e8ef;border-radius:10px;padding:10px 12px;position:relative"></div>
       <div style="display:flex;gap:8px;margin-top:10px">
         <button type="button" id="newsBack" style="flex:1 1 0;border:1px solid #c7d0dc;background:#fff;border-radius:8px;font-size:13px;cursor:pointer;color:#5a6472;height:36px;display:flex;align-items:center;justify-content:center;white-space:nowrap;box-sizing:border-box">返回</button>
+        <button type="button" id="newsTrans" style="flex:1 1 0;border:1px solid #c7d0dc;background:#fff;border-radius:8px;font-size:13px;cursor:pointer;color:#5a6472;height:36px;display:flex;align-items:center;justify-content:center;white-space:nowrap;box-sizing:border-box">翻译</button>
         <button type="button" id="newsPlay" style="flex:1 1 0;border:1px solid #c7d0dc;background:#fff;border-radius:8px;font-size:13px;cursor:pointer;color:#5a6472;height:36px;display:flex;align-items:center;justify-content:center;white-space:nowrap;box-sizing:border-box">▶ 播放</button>
         <button type="button" id="newsStop" style="flex:1 1 0;border:1px solid #c7d0dc;background:#fff;border-radius:8px;font-size:13px;cursor:pointer;color:#5a6472;height:36px;display:none;align-items:center;justify-content:center;white-space:nowrap;box-sizing:border-box">⏹ 停止</button>
       </div>
@@ -699,6 +700,8 @@ var newsPageStart = [];
 var newsWT = [];
 var newsCurIdx = -1;
 var newsCurId = 0, newsResumePos = 0, newsLastSavePos = -1;
+var newsDetailData = null;
+var newsTransOn = false, newsTransLoading = false, newsTransMap = {};
 function newsFmtTime(sec) {
   sec = Math.max(0, Math.floor(sec || 0));
   var m = Math.floor(sec / 60), s = sec % 60;
@@ -1001,6 +1004,163 @@ newsListBody.addEventListener('click', function (e) {
   if (!id) return;
   newsLoadDetail(id);
 });
+function newsDetailHeadHtml(d) {
+  var title = (d.title || '').replace(/\s+/g, ' ').trim().split(' ').map(function (tw) {
+    return '<span data-tw="1" style="border-radius:3px;cursor:pointer">' + esc(tw) + '</span> ';
+  }).join('');
+  var meta = '<span style="color:#7048a8">[' + esc(d.category || '') + ']</span> ' + esc(d.date || '') +
+    ((newsAudioSrc || d.category === '演讲') ? ' · 🎙 原声' : '') +
+    ' · <a href="' + esc(d.url || '') + '" target="_blank" style="color:#7048a8">' +
+    (d.category === '演讲' ? '演讲视频' : (newsAudioSrc ? '原声音频' : 'CNN 原文')) + '</a>';
+  return '<div style="font-size:15px;font-weight:600;line-height:1.5;color:#1f2630">' + title + '</div>' +
+    '<div style="font-size:11px;color:#5a6472;margin:4px 0 10px">' + meta + '</div>';
+}
+function newsSentenceRanges(wds) {
+  var out = [], s0 = 0;
+  var ABBR = {mr:1,mrs:1,ms:1,dr:1,prof:1,sr:1,jr:1,st:1,vs:1,etc:1,eg:1,ie:1,no:1,inc:1,corp:1,ltd:1,co:1,jan:1,feb:1,mar:1,apr:1,jun:1,jul:1,aug:1,sep:1,sept:1,oct:1,nov:1,dec:1};
+  for (var i = 0; i < wds.length; i++) {
+    var w = wds[i];
+    var m = /[.!?]["'\u201d\u2019)\]]*$/.test(w);
+    if (!m) continue;
+    var core = w.toLowerCase().replace(/[^a-z.]/g, '');
+    if (ABBR[core] || /^([a-z]\.)+[a-z]?$/.test(core) || core.length <= 2) continue;
+    var nx = wds[i + 1] || '';
+    if (/^[a-z]/.test(nx)) continue;
+    out.push([s0, i]); s0 = i + 1;
+  }
+  if (s0 < wds.length) out.push([s0, wds.length - 1]);
+  return out;
+}
+function newsPaginateBlocks() {
+  newsPageCur = 0;
+  newsFlipping = false;
+  var body = document.getElementById('newsDetailBody');
+  var textEl = document.getElementById('newsText');
+  if (!body || !textEl) return;
+  var blks = textEl.querySelectorAll('.nsent');
+  if (!blks.length) return;
+  var headHtml = '';
+  var child = body.firstElementChild;
+  while (child && child !== textEl) { headHtml += child.outerHTML; child = child.nextElementSibling; }
+  var headEl = body.firstElementChild;
+  var headH = (headEl && headEl !== textEl) ? Math.max(0, textEl.offsetTop - headEl.offsetTop) : 0;
+  var total = Math.max(240, body.clientHeight - 8);
+  var pages = [[]];
+  var used = headH + 6;
+  var pageH = total - 24;
+  for (var i = 0; i < blks.length; i++) {
+    var bh = blks[i].offsetHeight + 8;
+    if (used + bh > pageH && pages[pages.length - 1].length) { pages.push([]); used = 0; }
+    pages[pages.length - 1].push(blks[i].outerHTML);
+    used += bh;
+  }
+  var html = '';
+  for (var q = 0; q < pages.length; q++) {
+    var inner = (q === 0 ? headHtml : '') + pages[q].join('');
+    html += '<div class="npage" data-page="' + q + '" style="display:' + (q === 0 ? 'block' : 'none') + ';min-height:' + total + 'px">' + inner + '</div>';
+  }
+  var wrap = document.createElement('div');
+  wrap.id = 'newsPageWrap';
+  wrap.style.perspective = '1400px';
+  wrap.style.position = 'relative';
+  wrap.style.height = total + 'px';
+  wrap.innerHTML = html;
+  while (body.firstElementChild && body.firstElementChild !== textEl) body.removeChild(body.firstElementChild);
+  body.replaceChild(wrap, textEl);
+  newsPageTagUpdate();
+}
+function newsRenderDetail(keepPage) {
+  var d = newsDetailData;
+  if (!d) return;
+  var oldT = null;
+  if (keepPage) {
+    if (newsPageStart && newsPageStart[newsPageCur] !== null && newsPageStart[newsPageCur] !== undefined) oldT = newsPageStart[newsPageCur];
+    else if (newsAudio) { try { oldT = newsAudio.currentTime || 0; } catch (e) {} }
+  }
+  var wds = (d.text || '').replace(/\s+/g, ' ').trim().split(' ');
+  newsDetailBody.innerHTML = newsDetailHeadHtml(d) + '<div id="newsText" style="font-size:14px;line-height:1.8;color:#1f2630"></div>';
+  var textEl = document.getElementById('newsText');
+  if (!newsTransOn) {
+    textEl.innerHTML = wds.map(function (w) {
+      return '<span data-nw="1" style="border-radius:3px">' + esc(w) + ' </span>';
+    }).join('');
+    newsPaginate();
+  } else {
+    var rng = newsSentenceRanges(wds);
+    var hs = [];
+    for (var i = 0; i < rng.length; i++) {
+      var a = rng[i][0], b = rng[i][1];
+      var sent = wds.slice(a, b + 1).join(' ');
+      var zh = newsTransMap[sent] || '（未翻译）';
+      var h = '<div class="nsent" style="margin:0 0 8px;line-height:1.75">';
+      for (var j = a; j <= b; j++) h += '<span data-nw="1" style="border-radius:3px">' + esc(wds[j]) + ' </span>';
+      h += '<div class="nsent-zh" style="margin-top:2px;padding:3px 8px;border-left:3px solid #7048a8;background:#f4f1fa;border-radius:4px;font-size:13px;line-height:1.6;color:#3c4654">' + esc(zh) + '</div></div>';
+      hs.push(h);
+    }
+    textEl.innerHTML = hs.join('');
+    newsPaginateBlocks();
+  }
+  newsWords = Array.prototype.slice.call(newsDetailBody.querySelectorAll('[data-nw]'));
+  newsWT = newsAlign(newsWords.map(function (el) { return el.textContent; }), (d && d.words) || []);
+  newsPageStart = [];
+  var pgs0 = newsDetailBody.querySelectorAll('.npage');
+  for (var pi = 0; pi < pgs0.length; pi++) {
+    var fs0 = pgs0[pi].querySelectorAll('[data-nw]')[0];
+    var fi0 = fs0 ? newsWords.indexOf(fs0) : -1;
+    newsPageStart.push(fi0 >= 0 ? newsWT[fi0] : null);
+  }
+  newsClearHi();
+  if (keepPage && oldT !== null) {
+    var jump = 0;
+    for (var qi = 0; qi < newsPageStart.length; qi++) {
+      if (newsPageStart[qi] !== null && newsPageStart[qi] !== undefined && newsPageStart[qi] <= oldT + 0.05) jump = qi;
+    }
+    newsPageCur = -1;
+    newsHardSwitch(jump);
+  }
+}
+function newsTransBatches(sentences) {
+  var batches = [], cur = [], len = 0;
+  for (var i = 0; i < sentences.length; i++) {
+    cur.push(sentences[i]); len += sentences[i].length;
+    if (cur.length >= 10 || len >= 1100) { batches.push(cur); cur = []; len = 0; }
+  }
+  if (cur.length) batches.push(cur);
+  return batches;
+}
+function newsFetchTranslations(id, sentences, done) {
+  var batches = newsTransBatches(sentences);
+  var idx = 0, left = batches.length, failed = null;
+  if (!left) { done(null); return; }
+  function finish() { left--; if (left === 0) done(failedCount >= batches.length ? (failed || '翻译失败') : null); }
+  var failedCount = 0;
+  function send(b, attempt) {
+    fetch(newsApi('api/news/translate'), {
+      method: 'POST', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ texts: b })
+    }).then(function (r) { return r.json(); }).then(function (d) {
+      if (id !== newsCurId) { finish(); return; }
+      if (!d || !d.ok) {
+        if (attempt < 2) { setTimeout(function () { send(b, attempt + 1); }, 1200); return; }
+        failed = (d && d.error) || '翻译失败'; failedCount++; finish(); return;
+      }
+      for (var k = 0; k < b.length; k++) newsTransMap[b[k]] = (d.zh && d.zh[k]) || '';
+      finish();
+    }).catch(function () {
+      if (id !== newsCurId) { finish(); return; }
+      if (attempt < 2) { setTimeout(function () { send(b, attempt + 1); }, 1200); return; }
+      failed = '翻译失败'; failedCount++; finish();
+    });
+  }
+  function next() {
+    if (idx >= batches.length) return;
+    var b = batches[idx++];
+    send(b, 0);
+    next();
+  }
+  for (var w = 0; w < Math.min(3, batches.length); w++) next();
+}
 function newsLoadDetail(id) {
   newsStopPlay();
   newsCurId = id;
@@ -1017,25 +1177,11 @@ function newsLoadDetail(id) {
       }
       newsHash = d.hash || '';
       newsAudioSrc = d.audio_url || '';
-      var wds = (d.text || '').replace(/\s+/g, ' ').trim().split(' ');
-      newsDetailBody.innerHTML =
-        '<div style="font-size:15px;font-weight:600;line-height:1.5;color:#1f2630">' + (d.title || '').replace(/\s+/g, ' ').trim().split(' ').map(function (tw) {
-          return '<span data-tw="1" style="border-radius:3px;cursor:pointer">' + esc(tw) + '</span> ';
-        }).join('') + '</div>' +
-        '<div style="font-size:11px;color:#5a6472;margin:4px 0 10px"><span style="color:#7048a8">[' + esc(d.category || '') + ']</span> ' + esc(d.date || '') + ((newsAudioSrc || d.category === '演讲') ? ' · 🎙 原声' : '') + ' · <a href="' + esc(d.url || '') + '" target="_blank" style="color:#7048a8">' + (d.category === '演讲' ? '演讲视频' : (newsAudioSrc ? '原声音频' : 'CNN 原文')) + '</a></div>' +
-        '<div id="newsText" style="font-size:14px;line-height:1.8;color:#1f2630">' + wds.map(function (w) {
-          return '<span data-nw="1" style="border-radius:3px">' + esc(w) + ' </span>';
-        }).join('') + '</div>';
-      newsPaginate();
-      newsWords = Array.prototype.slice.call(newsDetailBody.querySelectorAll('[data-nw]'));
-      newsWT = newsAlign(newsWords.map(function (el) { return el.textContent; }), (d && d.words) || []);
-      newsPageStart = [];
-      var pgs0 = newsDetailBody.querySelectorAll('.npage');
-      for (var pi = 0; pi < pgs0.length; pi++) {
-        var fs0 = pgs0[pi].querySelectorAll('[data-nw]')[0];
-        var fi0 = fs0 ? newsWords.indexOf(fs0) : -1;
-        newsPageStart.push(fi0 >= 0 ? newsWT[fi0] : null);
-      }
+      newsDetailData = d;
+      newsTransOn = false; newsTransLoading = false; newsTransMap = {};
+      var transBtn0 = document.getElementById('newsTrans');
+      if (transBtn0) { transBtn0.textContent = '翻译'; transBtn0.disabled = false; }
+      newsRenderDetail(false);
       newsClearHi();
       // 朗读进度：有音频的文章先查后台进度，>10 秒则先提示「继续/从头」；无进度按自动朗读设置
       var thisId = id;
@@ -1071,6 +1217,38 @@ newsOverlay.addEventListener('click', function (e) {
   }
 });
 document.getElementById('newsBack').addEventListener('click', function () { newsShowList(); });
+document.getElementById('newsTrans').addEventListener('click', function () {
+  if (!newsDetailData || newsTransLoading) return;
+  var btn = this;
+  if (newsTransOn) {
+    newsTransOn = false;
+    btn.textContent = '翻译';
+    newsRenderDetail(true);
+    return;
+  }
+  var d = newsDetailData;
+  var id = newsCurId;
+  var wds = (d.text || '').replace(/\s+/g, ' ').trim().split(' ');
+  var rng = newsSentenceRanges(wds);
+  var sents = rng.map(function (r) { return wds.slice(r[0], r[1] + 1).join(' '); });
+  var missing = [], seen = {};
+  for (var i = 0; i < sents.length; i++) {
+    if (!newsTransMap[sents[i]] && !seen[sents[i]]) { seen[sents[i]] = 1; missing.push(sents[i]); }
+  }
+  if (!missing.length) { newsTransOn = true; btn.textContent = '收起译文'; newsRenderDetail(true); return; }
+  newsTransLoading = true;
+  btn.textContent = '翻译中…';
+  btn.disabled = true;
+  newsFetchTranslations(id, missing, function (err) {
+    newsTransLoading = false;
+    btn.disabled = false;
+    if (id !== newsCurId) return;
+    if (err) { btn.textContent = '翻译'; alert(err); return; }
+    newsTransOn = true;
+    btn.textContent = '收起译文';
+    newsRenderDetail(true);
+  });
+});
 // 电脑（浏览器 / Windows 客户端）：左右方向键翻页。只在新闻详情页开着时生效，
 // 焦点在输入框里不抢键。→ 下一页、← 上一页；第一页再按 ← 退回列表（同手机右滑）。
 document.addEventListener('keydown', function (e) {
