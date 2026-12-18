@@ -409,41 +409,135 @@ def _zai_key() -> str | None:
         return None
 
 
-def extract_text_from_image(image_bytes: bytes) -> str:
-    """用 GLM 视觉模型提取图片中的中英文文字。"""
-    import base64
-    key = _zai_key()
-    if not key:
-        raise RuntimeError("视觉模型密钥未配置")
-    b64 = base64.b64encode(image_bytes).decode("ascii")
-    payload = json.dumps(
-        {
-            "model": "glm-4.6v",
-            "messages": [
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
-                        {"type": "text", "text": "提取图片中所有可见的中英文文字，保持阅读顺序，只输出提取到的文字本身，不要解释。"},
-                    ],
-                }
-            ],
-            "temperature": 0.1,
-            "max_tokens": 2000,
-        }
-    ).encode()
+_ZAI_VISION_BLOCKED_UNTIL = 0.0
+
+_OCR_PROMPT = "提取图片中所有可见的中英文文字，保持阅读顺序，只输出提取到的文字本身，不要解释。"
+
+
+def _openai_key() -> str | None:
+    import os
+    key = os.environ.get("TRANSLATOR_OPENAI_KEY", "") or os.environ.get("OPENAI_API_KEY", "")
+    if key:
+        return key
+    try:
+        data = json.loads(Path("/root/.openclaw/secrets.json").read_text(encoding="utf-8"))
+        return data.get("models", {}).get("providers", {}).get("openai", {}).get("apiKey")
+    except Exception:
+        return None
+
+
+def _extract_text_single(url: str, key: str, model: str, b64: str, extra: dict | None = None) -> str:
+    body: dict = {
+        "model": model,
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+                    {"type": "text", "text": _OCR_PROMPT},
+                ],
+            }
+        ],
+        "temperature": 0.1,
+        "max_tokens": 2000,
+    }
+    if extra:
+        body.update(extra)
     req = urllib.request.Request(
-        "https://api.z.ai/api/coding/paas/v4/chat/completions",
-        data=payload,
+        url,
+        data=json.dumps(body).encode(),
         method="POST",
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}", "User-Agent": UA},
     )
     with urllib.request.urlopen(req, timeout=90) as resp:
         data = json.loads(resp.read().decode("utf-8"))
-    text = str(data["choices"][0]["message"]["content"] or "").strip()
+    text = str(((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
     if not text:
         raise RuntimeError("未识别到文字")
     return text
+
+
+def _extract_text_zai(b64: str) -> str:
+    global _ZAI_VISION_BLOCKED_UNTIL
+    if time.time() < _ZAI_VISION_BLOCKED_UNTIL:
+        raise RuntimeError("GLM 视觉额度已用尽")
+    key = _zai_key()
+    if not key:
+        raise RuntimeError("视觉模型密钥未配置")
+    try:
+        return _extract_text_single(
+            "https://api.z.ai/api/coding/paas/v4/chat/completions", key, "glm-4.6v", b64
+        )
+    except urllib.error.HTTPError as exc:
+        if exc.code == 429:
+            _ZAI_VISION_BLOCKED_UNTIL = time.time() + 600
+        raise
+
+
+def _extract_text_openai(b64: str) -> str:
+    key = _openai_key()
+    if not key:
+        raise RuntimeError("OpenAI 视觉密钥未配置")
+    return _extract_text_single(
+        "https://api.openai.com/v1/chat/completions", key, "gpt-4o-mini", b64, {"detail": "high"}
+    )
+
+
+_RAPID_OCR = None
+
+
+def _extract_text_local(b64: str) -> str:
+    """本地 RapidOCR 兜底（离线中英文，不依赖外部额度）。"""
+    global _RAPID_OCR
+    import base64
+    import numpy as np
+    import cv2
+    if _RAPID_OCR is None:
+        from rapidocr_onnxruntime import RapidOCR
+        _RAPID_OCR = RapidOCR()
+    raw = base64.b64decode(b64)
+    img = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+    if img is None:
+        raise RuntimeError("图片解码失败")
+    res, _ = _RAPID_OCR(img)
+    if not res:
+        raise RuntimeError("未识别到文字")
+    items = []
+    for row in res:
+        box, text = row[0], row[1]
+        ys = [pt[1] for pt in box]
+        xs = [pt[0] for pt in box]
+        items.append((min(ys), min(xs), str(text)))
+    items.sort(key=lambda item: (round(item[0] / 12), item[1]))
+    lines: list[str] = []
+    current: list[str] = []
+    last_y = None
+    for y, _x, text in items:
+        if last_y is not None and abs(y - last_y) > 12:
+            lines.append(" ".join(current))
+            current = []
+        current.append(text.strip())
+        last_y = y
+    if current:
+        lines.append(" ".join(current))
+    out = "\n".join(line for line in lines if line.strip()).strip()
+    if not out:
+        raise RuntimeError("未识别到文字")
+    return out
+
+
+def extract_text_from_image(image_bytes: bytes) -> str:
+    """提取图片中的中英文文字：GLM 视觉 → OpenAI 视觉 → 本地 RapidOCR 兜底。"""
+    import base64
+    b64 = base64.b64encode(image_bytes).decode("ascii")
+    errors: list[str] = []
+    for fn in (_extract_text_zai, _extract_text_openai, _extract_text_local):
+        try:
+            return fn(b64)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{fn.__name__}: {exc}")
+    raise RuntimeError("图片文字识别暂时不可用，请稍后重试（" + "；".join(errors) + "）")
+
 
 # ---------- 查询历史 ----------
 
